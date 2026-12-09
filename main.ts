@@ -3,53 +3,30 @@ namespace vgm {
     //% shim=music::queuePlayInstructions
     export function queuePlayInstructions(timeDelta: number, buf: Buffer): void { }
 
-    // SN76489 / T6W28 4-bit attenuation (0 = max, 15 = silent) -> MakeCode volume (0..1023)
-    const ATTEN_TABLE = [
-        1023, 813, 646, 513, 407, 323, 257, 204,
-        162, 129, 102, 81, 64, 51, 41, 0
-    ]
+    // 16 x UInt16LE: [1023, 813, 646, 513, 407, 323, 257, 204, 162, 129, 102, 81, 64, 51, 41, 0]
+    const ATTEN_BUF = hex`ff032d0386020102970143010101cc00a2008100660051004000330029000000`
 
-    // NES 2A03 NTSC Noise Period Table (in CPU cycles)
-    const NES_NOISE_PERIOD = [
-        4, 8, 16, 32, 64, 96, 128, 160,
-        202, 254, 380, 508, 762, 1016, 2034, 4068
-    ]
+    // 16 x UInt16LE: NES NTSC noise periods
+    const NES_NOISE_BUF = hex`0400080010002000400060008000a000ca00fe007c01fc01fa02f803f207e40f`
 
-    // NES & Game Boy Length Counter Lookup Table
-    const LENGTH_TABLE = [
-        10, 254, 20, 2, 40, 4, 80, 6, 160, 8, 60, 10, 14, 12, 26, 14,
-        12, 16, 24, 18, 48, 20, 96, 22, 192, 24, 72, 26, 16, 28, 32, 30
-    ]
+    // 32 x UInt8: NES & GB length counter table
+    const LENGTH_BUF = hex`0afe140228045006a0083c0a0e0c1a0e0c10181230146016c018481a101c201e`
 
-    // Duty cycle mapping (0: 12.5%, 1: 25%, 2: 50%, 3: 75% -> 25% acoustic equivalent)
-    const DUTY_WAVE = [11, 12, 15, 12]
+    // 4 x UInt8: [11, 12, 15, 12]
+    const DUTY_BUF = hex`0b0c0f0c`
 
-    // YM2612 Carrier Operator Bitmasks per Algorithm (0..7)
-    const YM_CARRIER_MASK = [0x08, 0x08, 0x08, 0x08, 0x0A, 0x0E, 0x0E, 0x0F]
-    // YM2612 Operator Register Offsets (Op1=0x00, Op3=0x04, Op2=0x08, Op4=0x0C)
-    const YM_OP_OFF = [0x00, 0x08, 0x04, 0x0C]
+    // 8 x UInt8: YM2612 carrier bitmasks per algorithm
+    const YM_CARRIER_BUF = hex`080808080a0e0e0f`
 
-    // DEFLATE / GZIP Lookup Tables
-    const LEN_BASE = [
-        3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31,
-        35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258
-    ]
-    const LEN_EXTRA = [
-        0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2,
-        3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0
-    ]
-    const DIST_BASE = [
-        1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193,
-        257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145,
-        8193, 12289, 16385, 24577
-    ]
-    const DIST_EXTRA = [
-        0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6,
-        7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13
-    ]
-    const CL_ORDER = [
-        16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15
-    ]
+    // 4 x UInt8: YM2612 operator register offsets
+    const YM_OP_BUF = hex`0008040c`
+
+    // DEFLATE / GZIP tables packed as hex
+    const LEN_BASE_BUF = hex`03000400050006000700080009000a000b000d000f001100130017001b001f0023002b0033003b0043005300630073008300a300c300e3000201`
+    const LEN_EXTRA_BUF = hex`0000000000000000010101010202020203030303040404040505050500`
+    const DIST_BASE_BUF = hex`01000200030004000500070009000d001100190021003100410061008100c1000101810101020103010401060108010c01100118012001300140016001`
+    const DIST_EXTRA_BUF = hex`000000000101020203030404050506060707080809090a0a0b0b0c0c0d0d`
+    const CL_ORDER_BUF = hex`10111200080709060a050b040c030d020e010f`
 
     interface Instruction {
         wave: number
@@ -59,47 +36,42 @@ namespace vgm {
     }
 
     interface HuffTable {
-        counts: number[]
-        symbols: number[]
+        counts: Buffer
+        symbols: Buffer
     }
 
-    // Virtual Channel Map (22 Total):
-    // 0..3:   SN76489 Port 0 (SMS/GG or T6W28 Left)
-    // 4..7:   SN76489 Port 1 (T6W28 Right)
-    // 8..11:  NES 2A03 (Pulse 1, Pulse 2, Triangle, Noise)
-    // 12..15: Game Boy DMG (Square 1, Square 2, Wave, Noise)
-    // 16..21: Sega Genesis YM2612 (FM Channels 1..6)
     const NUM_CHANNELS = 22
 
-    let activeLoopBuffers: Buffer[] = []
+    let activeLoopBuffers: Buffer[] = null
     let loopDurationMs = 0
     let nextQueueTimeMs = 0
     let isLooping = false
     let repeatLoop = true
     let loopHookRegistered = false
 
-    // --- Pure-TS GZIP (.vgz) Decompressor (RFC 1951 / 1952) ---
+    // --- Pure-TS GZIP (.vgz) Decompressor ---
 
-    function buildHuffman(lengths: number[], numSyms: number): HuffTable {
-        let counts: number[] = []
-        for (let i = 0; i <= 15; i++) counts.push(0)
+    function buildHuffman(lengths: Buffer, numSyms: number): HuffTable {
+        let counts = pins.createBuffer(32) // 16 x UInt16LE
         for (let i = 0; i < numSyms; i++) {
             let l = lengths[i]
-            if (l > 0) counts[l]++
+            if (l > 0 && l <= 15) {
+                counts.setNumber(NumberFormat.UInt16LE, l * 2, counts.getNumber(NumberFormat.UInt16LE, l * 2) + 1)
+            }
         }
-        let offsets: number[] = []
-        for (let i = 0; i <= 15; i++) offsets.push(0)
+        let offsets = pins.createBuffer(32)
         let total = 0
         for (let i = 1; i <= 15; i++) {
-            offsets[i] = total
-            total += counts[i]
+            offsets.setNumber(NumberFormat.UInt16LE, i * 2, total)
+            total += counts.getNumber(NumberFormat.UInt16LE, i * 2)
         }
-        let symbols: number[] = []
-        for (let i = 0; i < total; i++) symbols.push(0)
+        let symbols = pins.createBuffer(Math.max(2, total * 2))
         for (let i = 0; i < numSyms; i++) {
             let l = lengths[i]
-            if (l > 0) {
-                symbols[offsets[l]++] = i
+            if (l > 0 && l <= 15) {
+                let off = offsets.getNumber(NumberFormat.UInt16LE, l * 2)
+                symbols.setNumber(NumberFormat.UInt16LE, off * 2, i)
+                offsets.setNumber(NumberFormat.UInt16LE, l * 2, off + 1)
             }
         }
         return { counts: counts, symbols: symbols }
@@ -119,23 +91,23 @@ namespace vgm {
         let flags = src[3]
         let bytePos = 10
 
-        if (flags & 0x04) { // FEXTRA
+        if (flags & 0x04) {
             if (bytePos + 2 > src.length) return null
             let xlen = src.getNumber(NumberFormat.UInt16LE, bytePos)
             bytePos += 2 + xlen
         }
-        if (flags & 0x08) { // FNAME
+        if (flags & 0x08) {
             while (bytePos < src.length && src[bytePos++] != 0) { }
         }
-        if (flags & 0x10) { // FCOMMENT
+        if (flags & 0x10) {
             while (bytePos < src.length && src[bytePos++] != 0) { }
         }
-        if (flags & 0x02) { // FHCRC
+        if (flags & 0x02) {
             bytePos += 2
         }
 
         let outSize = src.getNumber(NumberFormat.UInt32LE, src.length - 4)
-        if (outSize <= 0 || outSize > 524288) return null // 512KB safety limit
+        if (outSize <= 0 || outSize > 524288) return null
 
         let out = pins.createBuffer(outSize)
         let outPos = 0
@@ -160,9 +132,9 @@ namespace vgm {
             let index = 0
             for (let len = 1; len <= 15; len++) {
                 code |= readBits(1)
-                let count = t.counts[len]
+                let count = t.counts.getNumber(NumberFormat.UInt16LE, len * 2)
                 if (code - count < first) {
-                    return t.symbols[index + (code - first)]
+                    return t.symbols.getNumber(NumberFormat.UInt16LE, (index + (code - first)) * 2)
                 }
                 index += count
                 first = (first + count) << 1
@@ -171,16 +143,15 @@ namespace vgm {
             return 0
         }
 
-        // Fixed Huffman Tables (BTYPE == 1)
-        let fixedLitLens: number[] = []
-        for (let i = 0; i <= 143; i++) fixedLitLens.push(8)
-        for (let i = 144; i <= 255; i++) fixedLitLens.push(9)
-        for (let i = 256; i <= 279; i++) fixedLitLens.push(7)
-        for (let i = 280; i <= 287; i++) fixedLitLens.push(8)
+        let fixedLitLens = pins.createBuffer(288)
+        for (let i = 0; i <= 143; i++) fixedLitLens[i] = 8
+        for (let i = 144; i <= 255; i++) fixedLitLens[i] = 9
+        for (let i = 256; i <= 279; i++) fixedLitLens[i] = 7
+        for (let i = 280; i <= 287; i++) fixedLitLens[i] = 8
         let fixedLit = buildHuffman(fixedLitLens, 288)
 
-        let fixedDistLens: number[] = []
-        for (let i = 0; i < 32; i++) fixedDistLens.push(5)
+        let fixedDistLens = pins.createBuffer(32)
+        fixedDistLens.fill(5)
         let fixedDist = buildHuffman(fixedDistLens, 32)
 
         let bfinal = 0
@@ -205,39 +176,34 @@ namespace vgm {
                     let hdist = readBits(5) + 1
                     let hclen = readBits(4) + 4
 
-                    let clLens: number[] = []
-                    for (let i = 0; i < 19; i++) clLens.push(0)
+                    let clLens = pins.createBuffer(19)
                     for (let i = 0; i < hclen; i++) {
-                        clLens[CL_ORDER[i]] = readBits(3)
+                        clLens[CL_ORDER_BUF[i]] = readBits(3)
                     }
                     let clTable = buildHuffman(clLens, 19)
 
-                    let allLens: number[] = []
                     let totalCodes = hlit + hdist
-                    while (allLens.length < totalCodes) {
+                    let allLens = pins.createBuffer(totalCodes)
+                    let idx = 0
+                    while (idx < totalCodes) {
                         let sym = decodeSym(clTable)
                         if (sym < 16) {
-                            allLens.push(sym)
+                            allLens[idx++] = sym
                         } else if (sym == 16) {
                             let rep = readBits(2) + 3
-                            let prev = allLens.length > 0 ? allLens[allLens.length - 1] : 0
-                            for (let r = 0; r < rep; r++) allLens.push(prev)
+                            let prev = idx > 0 ? allLens[idx - 1] : 0
+                            for (let r = 0; r < rep && idx < totalCodes; r++) allLens[idx++] = prev
                         } else if (sym == 17) {
                             let rep = readBits(3) + 3
-                            for (let r = 0; r < rep; r++) allLens.push(0)
+                            for (let r = 0; r < rep && idx < totalCodes; r++) allLens[idx++] = 0
                         } else if (sym == 18) {
                             let rep = readBits(7) + 11
-                            for (let r = 0; r < rep; r++) allLens.push(0)
+                            for (let r = 0; r < rep && idx < totalCodes; r++) allLens[idx++] = 0
                         }
                     }
 
-                    let lLens: number[] = []
-                    for (let i = 0; i < hlit; i++) lLens.push(allLens[i])
-                    let dLens: number[] = []
-                    for (let i = 0; i < hdist; i++) dLens.push(allLens[hlit + i])
-
-                    litTable = buildHuffman(lLens, hlit)
-                    distTable = buildHuffman(dLens, hdist)
+                    litTable = buildHuffman(allLens.slice(0, hlit), hlit)
+                    distTable = buildHuffman(allLens.slice(hlit, hdist), hdist)
                 }
 
                 while (outPos < outSize) {
@@ -248,9 +214,9 @@ namespace vgm {
                         break
                     } else {
                         let lenIdx = sym - 257
-                        let length = LEN_BASE[lenIdx] + readBits(LEN_EXTRA[lenIdx])
+                        let length = LEN_BASE_BUF.getNumber(NumberFormat.UInt16LE, lenIdx * 2) + readBits(LEN_EXTRA_BUF[lenIdx])
                         let distIdx = decodeSym(distTable)
-                        let dist = DIST_BASE[distIdx] + readBits(DIST_EXTRA[distIdx])
+                        let dist = DIST_BASE_BUF.getNumber(NumberFormat.UInt16LE, distIdx * 2) + readBits(DIST_EXTRA_BUF[distIdx])
                         for (let i = 0; i < length && outPos < outSize; i++) {
                             out[outPos] = out[outPos - dist]
                             outPos++
@@ -267,12 +233,13 @@ namespace vgm {
 
     // --- Instruction Compiler & Queue Helpers ---
 
-    function compileTracks(tracks: Instruction[][], activeChannels: boolean[]): Buffer[] {
+    function compileTracks(tracks: Instruction[][], activeChannels: Buffer): Buffer[] {
         let result: Buffer[] = []
         for (let ch = 0; ch < NUM_CHANNELS; ch++) {
             if (!activeChannels[ch]) continue
             let list = tracks[ch]
-            if (list.length == 0) continue
+            if (!list || list.length == 0) continue
+
             let buf = pins.createBuffer(list.length * 12)
             for (let i = 0; i < list.length; i++) {
                 let inst = list[i]
@@ -290,8 +257,9 @@ namespace vgm {
         return result
     }
     function queueBuffers(bufs: Buffer[], timeDelta: number = 0) {
-        for (let b of bufs) {
-            queuePlayInstructions(timeDelta, b)
+        if (!bufs) return
+        for (let i = 0; i < bufs.length; i++) {
+            queuePlayInstructions(timeDelta, bufs[i])
         }
     }
     /**
@@ -303,7 +271,7 @@ namespace vgm {
     export function stopVGM() {
         isLooping = false
         repeatLoop = false
-        activeLoopBuffers = []
+        activeLoopBuffers = null
         loopDurationMs = 0
         music.stopAllSounds()
     }
@@ -345,36 +313,39 @@ namespace vgm {
         if (nesClock == 0) nesClock = 1789773
         let relLoopOffset = data.getNumber(NumberFormat.UInt32LE, 0x1C)
         let loopByteOffset = relLoopOffset > 0 ? (0x1C + relLoopOffset) : dataOffset
-        // 2A. SN76489 / T6W28 State
-        let snTone = [0, 0, 0, 0, 0, 0, 0, 0]
-        let snVol = [15, 15, 15, 15, 15, 15, 15, 15]
-        let snLatchedChan = [0, 0]
-        let snLatchedIsVol = [false, false]
+        // 2A. SN76489 / T6W28 State (Buffers avoid array literal issues and save RAM)
+        let snTone = pins.createBuffer(16) // 8 x UInt16LE
+        let snVol = pins.createBuffer(8)
+        snVol.fill(15)
+        let snLatchedChan = pins.createBuffer(2)
+        let snLatchedIsVol = pins.createBuffer(2)
         // 2B. NES 2A03 State
         let nesRegs = pins.createBuffer(0x18)
-        let nesLen = [0, 0, 0, 0]
-        let nesEnvVol = [0, 0, 0, 0]
-        let nesEnvDiv = [0, 0, 0, 0]
-        let nesEnvStart = [false, false, false, false]
+        let nesLen = pins.createBuffer(4)
+        let nesEnvVol = pins.createBuffer(4)
+        let nesEnvDiv = pins.createBuffer(4)
+        let nesEnvStart = pins.createBuffer(4)
         let nesTriLin = 0
         let nesTriReload = false
         let nesFrameSampleAcc = 0
         // 2C. Game Boy DMG State
         let gbRegs = pins.createBuffer(0x30)
-        let gbActive = [false, false, false, false]
-        let gbLen = [0, 0, 0, 0]
-        let gbEnvVol = [0, 0, 0, 0]
-        let gbEnvTimer = [0, 0, 0, 0]
+        let gbActive = pins.createBuffer(4)
+        let gbLen = pins.createBuffer(8) // 4 x UInt16LE
+        let gbEnvVol = pins.createBuffer(4)
+        let gbEnvTimer = pins.createBuffer(4)
         let gbWaveShape = 1
         let gbFrameSampleAcc = 0
         let gbTick = 0
-        // 2D. Sega Genesis YM2612 State (Experimental FM)
-        let ymRegs = [pins.createBuffer(0x100), pins.createBuffer(0x100)]
-        let ymFnum = [0, 0, 0, 0, 0, 0]
-        let ymBlock = [0, 0, 0, 0, 0, 0]
-        let ymKeyOn = [false, false, false, false, false, false]
-        let ymEnvLevel = [127, 127, 127, 127, 127, 127]
-        let ymEnvPhase = [0, 0, 0, 0, 0, 0]
+        // 2D. Sega Genesis YM2612 State
+        let ymRegs0 = pins.createBuffer(0x100)
+        let ymRegs1 = pins.createBuffer(0x100)
+        let ymFnum = pins.createBuffer(12) // 6 x UInt16LE
+        let ymBlock = pins.createBuffer(6)
+        let ymKeyOn = pins.createBuffer(6)
+        let ymEnvLevel = pins.createBuffer(6)
+        ymEnvLevel.fill(127)
+        let ymEnvPhase = pins.createBuffer(6)
         let ymDacEnabled = false
         let ymDacTriggerMs = 0
         let ymEnvAcc = 0
@@ -395,22 +366,25 @@ namespace vgm {
             if (val & 0x80) {
                 let ch = (val >> 5) & 0x03
                 snLatchedChan[port] = ch
-                snLatchedIsVol[port] = ((val & 0x10) != 0)
-                if (snLatchedIsVol[port]) {
+                let isVol = ((val & 0x10) != 0) ? 1 : 0
+                snLatchedIsVol[port] = isVol
+                if (isVol) {
                     snVol[base + ch] = val & 0x0F
                 } else if (ch == 3) {
-                    snTone[base + 3] = val & 0x07
+                    snTone.setNumber(NumberFormat.UInt16LE, (base + 3) * 2, val & 0x07)
                 } else {
-                    snTone[base + ch] = (snTone[base + ch] & 0x3F0) | (val & 0x0F)
+                    let cur = snTone.getNumber(NumberFormat.UInt16LE, (base + ch) * 2)
+                    snTone.setNumber(NumberFormat.UInt16LE, (base + ch) * 2, (cur & 0x3F0) | (val & 0x0F))
                 }
             } else {
                 let ch = snLatchedChan[port]
                 if (snLatchedIsVol[port]) {
                     snVol[base + ch] = val & 0x0F
                 } else if (ch == 3) {
-                    snTone[base + 3] = val & 0x07
+                    snTone.setNumber(NumberFormat.UInt16LE, (base + 3) * 2, val & 0x07)
                 } else {
-                    snTone[base + ch] = (snTone[base + ch] & 0x0F) | ((val & 0x3F) << 4)
+                    let cur = snTone.getNumber(NumberFormat.UInt16LE, (base + ch) * 2)
+                    snTone.setNumber(NumberFormat.UInt16LE, (base + ch) * 2, (cur & 0x0F) | ((val & 0x3F) << 4))
                 }
             }
         }
@@ -418,17 +392,17 @@ namespace vgm {
             if (reg >= 0x18) return
             nesRegs[reg] = val
             if (reg == 0x03) {
-                if (nesRegs[0x15] & 0x01) nesLen[0] = LENGTH_TABLE[(val >> 3) & 0x1F]
-                nesEnvStart[0] = true
+                if (nesRegs[0x15] & 0x01) nesLen[0] = LENGTH_BUF[(val >> 3) & 0x1F]
+                nesEnvStart[0] = 1
             } else if (reg == 0x07) {
-                if (nesRegs[0x15] & 0x02) nesLen[1] = LENGTH_TABLE[(val >> 3) & 0x1F]
-                nesEnvStart[1] = true
+                if (nesRegs[0x15] & 0x02) nesLen[1] = LENGTH_BUF[(val >> 3) & 0x1F]
+                nesEnvStart[1] = 1
             } else if (reg == 0x0B) {
-                if (nesRegs[0x15] & 0x04) nesLen[2] = LENGTH_TABLE[(val >> 3) & 0x1F]
+                if (nesRegs[0x15] & 0x04) nesLen[2] = LENGTH_BUF[(val >> 3) & 0x1F]
                 nesTriReload = true
             } else if (reg == 0x0F) {
-                if (nesRegs[0x15] & 0x08) nesLen[3] = LENGTH_TABLE[(val >> 3) & 0x1F]
-                nesEnvStart[3] = true
+                if (nesRegs[0x15] & 0x08) nesLen[3] = LENGTH_BUF[(val >> 3) & 0x1F]
+                nesEnvStart[3] = 1
             } else if (reg == 0x15) {
                 if (!(val & 0x01)) nesLen[0] = 0
                 if (!(val & 0x02)) nesLen[1] = 0
@@ -440,44 +414,44 @@ namespace vgm {
             if (reg >= 0x30) return
             gbRegs[reg] = val
             if (reg == 0x01) {
-                gbLen[0] = 64 - (val & 0x3F)
+                gbLen.setNumber(NumberFormat.UInt16LE, 0, 64 - (val & 0x3F))
             } else if (reg == 0x02) {
-                if ((val & 0xF8) == 0) gbActive[0] = false
+                if ((val & 0xF8) == 0) gbActive[0] = 0
             } else if (reg == 0x04 && (val & 0x80)) {
                 if ((gbRegs[0x02] & 0xF8) != 0) {
-                    gbActive[0] = true
-                    if (gbLen[0] == 0) gbLen[0] = 64
+                    gbActive[0] = 1
+                    if (gbLen.getNumber(NumberFormat.UInt16LE, 0) == 0) gbLen.setNumber(NumberFormat.UInt16LE, 0, 64)
                     gbEnvVol[0] = (gbRegs[0x02] >> 4) & 0x0F
                     gbEnvTimer[0] = gbRegs[0x02] & 0x07
                 }
             } else if (reg == 0x06) {
-                gbLen[1] = 64 - (val & 0x3F)
+                gbLen.setNumber(NumberFormat.UInt16LE, 2, 64 - (val & 0x3F))
             } else if (reg == 0x07) {
-                if ((val & 0xF8) == 0) gbActive[1] = false
+                if ((val & 0xF8) == 0) gbActive[1] = 0
             } else if (reg == 0x09 && (val & 0x80)) {
                 if ((gbRegs[0x07] & 0xF8) != 0) {
-                    gbActive[1] = true
-                    if (gbLen[1] == 0) gbLen[1] = 64
+                    gbActive[1] = 1
+                    if (gbLen.getNumber(NumberFormat.UInt16LE, 2) == 0) gbLen.setNumber(NumberFormat.UInt16LE, 2, 64)
                     gbEnvVol[1] = (gbRegs[0x07] >> 4) & 0x0F
                     gbEnvTimer[1] = gbRegs[0x07] & 0x07
                 }
             } else if (reg == 0x0A) {
-                if (!(val & 0x80)) gbActive[2] = false
+                if (!(val & 0x80)) gbActive[2] = 0
             } else if (reg == 0x0B) {
-                gbLen[2] = 256 - val
+                gbLen.setNumber(NumberFormat.UInt16LE, 4, 256 - val)
             } else if (reg == 0x0E && (val & 0x80)) {
                 if (gbRegs[0x0A] & 0x80) {
-                    gbActive[2] = true
-                    if (gbLen[2] == 0) gbLen[2] = 256
+                    gbActive[2] = 1
+                    if (gbLen.getNumber(NumberFormat.UInt16LE, 4) == 0) gbLen.setNumber(NumberFormat.UInt16LE, 4, 256)
                 }
             } else if (reg == 0x10) {
-                gbLen[3] = 64 - (val & 0x3F)
+                gbLen.setNumber(NumberFormat.UInt16LE, 6, 64 - (val & 0x3F))
             } else if (reg == 0x11) {
-                if ((val & 0xF8) == 0) gbActive[3] = false
+                if ((val & 0xF8) == 0) gbActive[3] = 0
             } else if (reg == 0x13 && (val & 0x80)) {
                 if ((gbRegs[0x11] & 0xF8) != 0) {
-                    gbActive[3] = true
-                    if (gbLen[3] == 0) gbLen[3] = 64
+                    gbActive[3] = 1
+                    if (gbLen.getNumber(NumberFormat.UInt16LE, 6) == 0) gbLen.setNumber(NumberFormat.UInt16LE, 6, 64)
                     gbEnvVol[3] = (gbRegs[0x11] >> 4) & 0x0F
                     gbEnvTimer[3] = gbRegs[0x11] & 0x07
                 }
@@ -503,7 +477,8 @@ namespace vgm {
             }
         }
         function writeYmReg(port: number, reg: number, val: number) {
-            ymRegs[port][reg] = val
+            let ymBuf = port == 0 ? ymRegs0 : ymRegs1
+            ymBuf[reg] = val
             if (port == 0) {
                 if (reg == 0x2B) {
                     ymDacEnabled = (val & 0x80) != 0
@@ -512,18 +487,18 @@ namespace vgm {
                     if (chIdx == 3 || chIdx > 6) return
                     let ch = (chIdx >= 4) ? (chIdx - 1) : chIdx
                     let opMask = (val >> 4) & 0x0F
-                    let p = ch >= 3 ? 1 : 0
+                    let pBuf = ch >= 3 ? ymRegs1 : ymRegs0
                     let c = ch % 3
-                    let alg = ymRegs[p][0xB0 + c] & 0x07
-                    let carriers = YM_CARRIER_MASK[alg]
+                    let alg = pBuf[0xB0 + c] & 0x07
+                    let carriers = YM_CARRIER_BUF[alg]
                     if ((opMask & carriers) != 0) {
                         if (!ymKeyOn[ch]) {
-                            ymKeyOn[ch] = true
+                            ymKeyOn[ch] = 1
                             ymEnvPhase[ch] = 1
                         }
                     } else {
                         if (ymKeyOn[ch]) {
-                            ymKeyOn[ch] = false
+                            ymKeyOn[ch] = 0
                             ymEnvPhase[ch] = 4
                         }
                     }
@@ -532,14 +507,13 @@ namespace vgm {
             if (reg >= 0xA0 && reg <= 0xA2) {
                 let c = reg - 0xA0
                 let ch = port * 3 + c
-                let hi = ymRegs[port][0xA4 + c]
-                ymFnum[ch] = ((hi & 0x07) << 8) | val
+                let hi = ymBuf[0xA4 + c]
+                ymFnum.setNumber(NumberFormat.UInt16LE, ch * 2, ((hi & 0x07) << 8) | val)
                 ymBlock[ch] = (hi >> 3) & 0x07
             }
         }
         // --- Hardware Envelope & Frame Sequencers ---
         function clockHardwareFrames(samples: number) {
-            // NES 240Hz Quarter-Frame (~183.75 samples at 44.1kHz)
             nesFrameSampleAcc += samples
             while (nesFrameSampleAcc >= 184) {
                 nesFrameSampleAcc -= 184
@@ -549,7 +523,7 @@ namespace vgm {
                     let period = ctrl & 0x0F
                     let loopEnv = (ctrl & 0x20) != 0
                     if (nesEnvStart[ch]) {
-                        nesEnvStart[ch] = false
+                        nesEnvStart[ch] = 0
                         nesEnvVol[ch] = 15
                         nesEnvDiv[ch] = period
                     } else if (nesEnvDiv[ch] > 0) {
@@ -575,26 +549,26 @@ namespace vgm {
                     }
                 }
             }
-            // Game Boy 512Hz Frame Sequencer (~86.13 samples at 44.1kHz)
             gbFrameSampleAcc += samples
             while (gbFrameSampleAcc >= 86) {
                 gbFrameSampleAcc -= 86
                 gbTick = (gbTick + 1) & 0x07
                 if ((gbTick & 0x01) == 0) {
-                    const lenEnableReg = [0x04, 0x09, 0x0E, 0x13]
                     for (let ch = 0; ch < 4; ch++) {
-                        if ((gbRegs[lenEnableReg[ch]] & 0x40) && gbLen[ch] > 0) {
-                            gbLen[ch]--
-                            if (gbLen[ch] == 0) gbActive[ch] = false
+                        let lenReg = ch == 0 ? 0x04 : (ch == 1 ? 0x09 : (ch == 2 ? 0x0E : 0x13))
+                        let curLen = gbLen.getNumber(NumberFormat.UInt16LE, ch * 2)
+                        if ((gbRegs[lenReg] & 0x40) && curLen > 0) {
+                            curLen--
+                            gbLen.setNumber(NumberFormat.UInt16LE, ch * 2, curLen)
+                            if (curLen == 0) gbActive[ch] = 0
                         }
                     }
                 }
                 if (gbTick == 7) {
-                    const envReg = [0x02, 0x07, 0, 0x11]
                     for (let ch = 0; ch < 4; ch++) {
-                        if (ch == 2) continue
-                        if (!gbActive[ch]) continue
-                        let regVal = gbRegs[envReg[ch]]
+                        if (ch == 2 || !gbActive[ch]) continue
+                        let envReg = ch == 0 ? 0x02 : (ch == 1 ? 0x07 : 0x11)
+                        let regVal = gbRegs[envReg]
                         let period = regVal & 0x07
                         if (period > 0) {
                             if (gbEnvTimer[ch] > 0) gbEnvTimer[ch]--
@@ -620,27 +594,27 @@ namespace vgm {
             for (let ch = 0; ch < 6; ch++) {
                 let phase = ymEnvPhase[ch]
                 if (phase == 0) continue
-                let p = ch >= 3 ? 1 : 0
+                let pBuf = ch >= 3 ? ymRegs1 : ymRegs0
                 let c = ch % 3
-                let alg = ymRegs[p][0xB0 + c] & 0x07
-                let carriers = YM_CARRIER_MASK[alg]
+                let alg = pBuf[0xB0 + c] & 0x07
+                let carriers = YM_CARRIER_BUF[alg]
                 let bestOp = 3
                 let bestTl = 127
                 for (let op = 0; op < 4; op++) {
                     if (carriers & (1 << op)) {
-                        let tl = ymRegs[p][0x40 + YM_OP_OFF[op] + c] & 0x7F
+                        let tl = pBuf[0x40 + YM_OP_BUF[op] + c] & 0x7F
                         if (tl <= bestTl) {
                             bestTl = tl
                             bestOp = op
                         }
                     }
                 }
-                let opBase = YM_OP_OFF[bestOp] + c
-                let ar = ymRegs[p][0x50 + opBase] & 0x1F
-                let d1r = ymRegs[p][0x60 + opBase] & 0x1F
-                let d2r = ymRegs[p][0x70 + opBase] & 0x1F
-                let sl = ((ymRegs[p][0x80 + opBase] >> 4) & 0x0F) << 3
-                let rr = ymRegs[p][0x80 + opBase] & 0x0F
+                let opBase = YM_OP_BUF[bestOp] + c
+                let ar = pBuf[0x50 + opBase] & 0x1F
+                let d1r = pBuf[0x60 + opBase] & 0x1F
+                let d2r = pBuf[0x70 + opBase] & 0x1F
+                let sl = ((pBuf[0x80 + opBase] >> 4) & 0x0F) << 3
+                let rr = pBuf[0x80 + opBase] & 0x0F
                 for (let t = 0; t < ticks; t++) {
                     if (phase == 1) {
                         if (ar == 0) { phase = 0; ymEnvLevel[ch] = 127; break }
@@ -714,27 +688,27 @@ namespace vgm {
             for (let ch = 0; ch < 8; ch++) {
                 if (isT6W28 && ch == 3) continue
                 if (!isT6W28 && ch >= 4) continue
-                let rawVol = ATTEN_TABLE[snVol[ch] & 0x0F]
+                let rawVol = ATTEN_BUF.getNumber(NumberFormat.UInt16LE, (snVol[ch] & 0x0F) * 2)
                 let vol = Math.floor(rawVol * volumeScale)
                 let isNoise = (ch == 3 || ch == 7)
                 let wave = 15
                 let freq = 0
                 if (vol > 0) {
                     if (!isNoise) {
-                        let period = snTone[ch]
+                        let period = snTone.getNumber(NumberFormat.UInt16LE, ch * 2)
                         let noiseCh = (ch < 4) ? 3 : 7
                         let driverCh = (ch < 4) ? 2 : 6
-                        let isNoiseDriver = (ch == driverCh && (snTone[noiseCh] & 0x03) == 3)
+                        let isNoiseDriver = (ch == driverCh && (snTone.getNumber(NumberFormat.UInt16LE, noiseCh * 2) & 0x03) == 3)
                         if (isNoiseDriver || period <= 1) {
                             vol = 0
                         } else {
                             freq = Math.floor(snClock / (32 * period))
                         }
                     } else {
-                        let noiseCtrl = snTone[ch]
+                        let noiseCtrl = snTone.getNumber(NumberFormat.UInt16LE, ch * 2)
                         let isWhite = (noiseCtrl & 0x04) != 0
                         let shiftRate = noiseCtrl & 0x03
-                        let driverPeriod = snTone[ch - 1]
+                        let driverPeriod = snTone.getNumber(NumberFormat.UInt16LE, (ch - 1) * 2)
                         if (shiftRate == 0) freq = Math.floor(snClock / (32 * 16))
                         else if (shiftRate == 1) freq = Math.floor(snClock / (32 * 32))
                         else if (shiftRate == 2) freq = Math.floor(snClock / (32 * 64))
@@ -763,7 +737,7 @@ namespace vgm {
                         let rawV = (ctrl & 0x10) ? (ctrl & 0x0F) : nesEnvVol[nch]
                         let timer = ((nesRegs[base + 3] & 0x07) << 8) | nesRegs[base + 2]
                         if (rawV > 0 && timer >= 8) {
-                            wave = DUTY_WAVE[(ctrl >> 6) & 0x03]
+                            wave = DUTY_BUF[(ctrl >> 6) & 0x03]
                             freq = Math.floor(nesClock / (16 * (timer + 1)))
                             vol = Math.floor((rawV / 15) * 1023 * volumeScale)
                         }
@@ -780,7 +754,7 @@ namespace vgm {
                         if (rawV > 0) {
                             let modeReg = nesRegs[0x0E]
                             let isMetallic = (modeReg & 0x80) != 0
-                            let period = NES_NOISE_PERIOD[modeReg & 0x0F]
+                            let period = NES_NOISE_BUF.getNumber(NumberFormat.UInt16LE, (modeReg & 0x0F) * 2)
                             wave = isMetallic ? 4 : 5
                             freq = Math.floor(nesClock / period)
                             vol = Math.floor((rawV / 15) * 1023 * volumeScale * 0.65)
@@ -802,7 +776,7 @@ namespace vgm {
                         let fVal = ((hiReg & 0x07) << 8) | loReg
                         let rawV = gbEnvVol[gch]
                         if (rawV > 0 && fVal < 2046) {
-                            wave = DUTY_WAVE[(dutyReg >> 6) & 0x03]
+                            wave = DUTY_BUF[(dutyReg >> 6) & 0x03]
                             freq = Math.floor(gbClock / (32 * (2048 - fVal)))
                             vol = Math.floor((rawV / 15) * 1023 * volumeScale)
                         }
@@ -848,23 +822,24 @@ namespace vgm {
                     appendInstruction(targetTracks, 16 + ych, wave, freq, ms, vol)
                     continue
                 }
-                if (ymEnvPhase[ych] > 0 && ymFnum[ych] > 0) {
-                    let p = ych >= 3 ? 1 : 0
+                let fnum = ymFnum.getNumber(NumberFormat.UInt16LE, ych * 2)
+                if (ymEnvPhase[ych] > 0 && fnum > 0) {
+                    let pBuf = ych >= 3 ? ymRegs1 : ymRegs0
                     let c = ych % 3
-                    let fbAlg = ymRegs[p][0xB0 + c]
+                    let fbAlg = pBuf[0xB0 + c]
                     let fb = (fbAlg >> 3) & 0x07
                     let alg = fbAlg & 0x07
-                    let carriers = YM_CARRIER_MASK[alg]
+                    let carriers = YM_CARRIER_BUF[alg]
                     let minCarrierTl = 127
                     let minModTl = 127
                     let carrierMul = 1
                     for (let op = 0; op < 4; op++) {
-                        let opOff = YM_OP_OFF[op] + c
-                        let tl = ymRegs[p][0x40 + opOff] & 0x7F
+                        let opOff = YM_OP_BUF[op] + c
+                        let tl = pBuf[0x40 + opOff] & 0x7F
                         if (carriers & (1 << op)) {
                             if (tl <= minCarrierTl) {
                                 minCarrierTl = tl
-                                let m = ymRegs[p][0x30 + opOff] & 0x0F
+                                let m = pBuf[0x30 + opOff] & 0x0F
                                 carrierMul = (m == 0) ? 0.5 : m
                             }
                         } else {
@@ -881,7 +856,7 @@ namespace vgm {
                             wave = 11
                         }
                         let shift = 21 - ymBlock[ych]
-                        let baseFreq = (ymClock * ymFnum[ych]) / (144 * (1 << shift))
+                        let baseFreq = (ymClock * fnum) / (144 * (1 << shift))
                         freq = Math.floor(baseFreq * carrierMul)
                         let norm = Math.pow(0.917, totalAtten)
                         vol = Math.floor(norm * 1023 * volumeScale * 0.85)
@@ -964,22 +939,19 @@ namespace vgm {
             }
         }
         // 4. Compile only channels that produce sound anywhere in the song
-        let activeChannels: boolean[] = []
+        let activeChannels = pins.createBuffer(NUM_CHANNELS)
         for (let ch = 0; ch < NUM_CHANNELS; ch++) {
-            let active = false
-            for (let inst of introTracks[ch]) {
-                if (inst.vol > 0) { active = true; break }
+            for (let i = 0; i < introTracks[ch].length; i++) {
+                if (introTracks[ch][i].vol > 0) { activeChannels[ch] = 1; break }
             }
-            if (!active) {
-                for (let inst of loopTracks[ch]) {
-                    if (inst.vol > 0) { active = true; break }
+            if (!activeChannels[ch]) {
+                for (let i = 0; i < loopTracks[ch].length; i++) {
+                    if (loopTracks[ch][i].vol > 0) { activeChannels[ch] = 1; break }
                 }
             }
-            activeChannels.push(active)
         }
         let introBuffers = compileTracks(introTracks, activeChannels)
         activeLoopBuffers = compileTracks(loopTracks, activeChannels)
-        // Free intermediate arrays & decompressed VGM buffer for hardware RAM safety
         introTracks = null
         loopTracks = null
         data = null
@@ -993,7 +965,7 @@ namespace vgm {
                     isLooping = true
                     nextQueueTimeMs = control.millis() + introMs + Math.max(0, loopDurationMs - 80)
                 } else {
-                    activeLoopBuffers = []
+                    activeLoopBuffers = null
                 }
             }
         } else if (activeLoopBuffers.length > 0 && loopDurationMs > 0) {
@@ -1002,7 +974,7 @@ namespace vgm {
                 isLooping = true
                 nextQueueTimeMs = control.millis() + Math.max(0, loopDurationMs - 80)
             } else {
-                activeLoopBuffers = []
+                activeLoopBuffers = null
             }
         }
         if (!loopHookRegistered) {
@@ -1016,7 +988,7 @@ namespace vgm {
                         nextQueueTimeMs += loopDurationMs
                     } else {
                         isLooping = false
-                        activeLoopBuffers = []
+                        activeLoopBuffers = null
                     }
                 }
             })
