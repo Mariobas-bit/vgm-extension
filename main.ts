@@ -1,6 +1,6 @@
 //% color="#8E44AD" icon="\uf001" block="VGM Player"
 namespace vgm {
-    //% shim=music::queuePlayInstructions
+    //%shim=music::queuePlayInstructions
     export function queuePlayInstructions(timeDelta: number, buf: Buffer): void { }
 
     // 16 x UInt16LE: [1023, 813, 646, 513, 407, 323, 257, 204, 162, 129, 102, 81, 64, 51, 41, 0]
