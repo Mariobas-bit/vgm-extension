@@ -1,5 +1,5 @@
 {
-    "name": "vgm-extension - Copy",
+    "name": "vgm-extension",
     "description": "",
     "dependencies": {
         "device": "*"
