@@ -850,6 +850,7 @@ namespace vgm {
     //% weight=90
     export function stopVGM() {
         isLooping = false
+        console.log("isLooping got set false in stopVGM")
         repeatLoop = false
         activeLoopBuffers = null
         loopDurationMs = 0
@@ -1039,21 +1040,30 @@ namespace vgm {
         loopTracks = null
         data = null
         repeatLoop = loop
+        console.log(isLooping)
+
         if (introBuffers.length > 0 && introMs > 0) {
+            console.log("got inside the first if")
             queueBuffers(introBuffers, 0)
             if (activeLoopBuffers.length > 0 && loopDurationMs > 0) {
+                console.log("got inside the second if")
                 queueBuffers(activeLoopBuffers, introMs)
                 if (repeatLoop) {
+                    console.log("got inside repeatLoop if")
                     isLooping = true
+                    console.log(isLooping)
                     nextQueueTimeMs = control.millis() + introMs + Math.max(0, loopDurationMs - 80)
                 } else {
                     activeLoopBuffers = null
                 }
             }
         } else if (activeLoopBuffers.length > 0 && loopDurationMs > 0) {
+            console.log("got inside the first else if")
             queueBuffers(activeLoopBuffers, 0)
             if (repeatLoop) {
+                console.log("got inside the second repeatLoop if")
                 isLooping = true
+                console.log(isLooping)
                 nextQueueTimeMs = control.millis() + Math.max(0, loopDurationMs - 80)
             } else {
                 activeLoopBuffers = null
@@ -1070,6 +1080,7 @@ namespace vgm {
                         nextQueueTimeMs += loopDurationMs
                     } else {
                         isLooping = false
+                        console.log("isLooping got set false in game.onUpdate")
                         activeLoopBuffers = null
                     }
                 }

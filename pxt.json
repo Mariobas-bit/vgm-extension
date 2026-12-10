@@ -1,5 +1,5 @@
 {
-    "name": "vgm-extension",
+    "name": "vgm-extension - Copy",
     "description": "",
     "dependencies": {
         "device": "*"
@@ -13,7 +13,7 @@
         "test.ts"
     ],
     "targetVersions": {
-        "target": "4.1.33",
+        "target": "4.1.34",
         "targetId": "arcade"
     },
     "supportedTargets": [
