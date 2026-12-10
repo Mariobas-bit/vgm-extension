@@ -446,6 +446,7 @@ namespace vgm {
         st.hasYm = true
         let ymBuf = port == 0 ? st.ymRegs0 : st.ymRegs1
         ymBuf.setUint8(reg, val)
+
         if (port == 0) {
             if (reg == 0x2B) {
                 st.ymDacEnabled = (val & 0x80) != 0
@@ -458,10 +459,20 @@ namespace vgm {
                 let c = ch % 3
                 let alg = pBuf.getUint8(0xB0 + c) & 0x07
                 let carriers = YM_CARRIER_BUF.getUint8(alg)
+
                 if ((opMask & carriers) != 0) {
-                    if (!st.ymKeyOn.getUint8(ch)) {
-                        st.ymKeyOn.setUint8(ch, 1)
-                        st.ymEnvPhase.setUint8(ch, 1)
+                    st.ymKeyOn.setUint8(ch, 1)
+                    st.ymEnvPhase.setUint8(ch, 1)
+                    // Instant attack for fast-attack patches (AR >= 26)
+                    for (let op = 0; op < 4; op++) {
+                        if (carriers & (1 << op)) {
+                            let ar = pBuf.getUint8(0x50 + YM_OP_BUF.getUint8(op) + c) & 0x1F
+                            if (ar >= 26) {
+                                st.ymEnvLevel.setUint8(ch, 0)
+                                st.ymEnvPhase.setUint8(ch, 2)
+                                break
+                            }
+                        }
                     }
                 } else {
                     if (st.ymKeyOn.getUint8(ch)) {
@@ -471,6 +482,7 @@ namespace vgm {
                 }
             }
         }
+
         if (reg >= 0xA0 && reg <= 0xA2) {
             let c = reg - 0xA0
             let ch = port * 3 + c
@@ -792,21 +804,24 @@ namespace vgm {
             }
         }
         // 4. Experimental Sega Genesis YM2612 (Channels 16..21)
+        // 4. Tuned Sega Genesis YM2612 (Channels 16..21)
         if (st.hasYm) {
             stepYmEnvelopes(st, ms)
             for (let ych = 0; ych < 6; ych++) {
                 let wave = 15
                 let freq = 0
                 let vol = 0
+
                 if (ych == 5 && st.ymDacEnabled) {
                     if (st.ymDacTriggerMs > 0) {
                         wave = 5
-                        freq = 1800
-                        vol = Math.floor(0.55 * 1023 * st.volumeScale)
+                        freq = 600
+                        vol = Math.floor(0.28 * 1023 * st.volumeScale)
                     }
                     appendInstruction(st, targetTracks, 16 + ych, wave, freq, ms, vol)
                     continue
                 }
+
                 let fnum = st.ymFnum.getNumber(NumberFormat.UInt16LE, ych * 2)
                 if (st.ymEnvPhase.getUint8(ych) > 0 && fnum > 0) {
                     let pBuf = ych >= 3 ? st.ymRegs1 : st.ymRegs0
@@ -815,6 +830,7 @@ namespace vgm {
                     let fb = (fbAlg >> 3) & 0x07
                     let alg = fbAlg & 0x07
                     let carriers = YM_CARRIER_BUF.getUint8(alg)
+
                     let minCarrierTl = 127
                     let minModTl = 127
                     let carrierMul = 1
@@ -831,20 +847,26 @@ namespace vgm {
                             if (tl < minModTl) minModTl = tl
                         }
                     }
+
                     let totalAtten = minCarrierTl + st.ymEnvLevel.getUint8(ych)
-                    if (totalAtten < 96) {
-                        if (alg == 7 || minModTl > 36) {
-                            wave = 1
-                        } else if (minModTl > 18 || fb >= 4) {
-                            wave = 2
-                        } else {
-                            wave = 11
-                        }
+                    if (totalAtten < 88) {
                         let shift = 21 - st.ymBlock.getUint8(ych)
                         let baseFreq = (st.ymClock * fnum) / (144 * (1 << shift))
                         freq = Math.floor(baseFreq * carrierMul)
-                        let norm = Math.pow(0.917, totalAtten)
-                        vol = Math.floor(norm * 1023 * st.volumeScale * 0.85)
+
+                        // Keep sub-bass audible and smooth
+                        if (freq > 0 && freq < 55) freq *= 2
+
+                        if (freq > 2500 || alg == 7 || minModTl > 24) {
+                            wave = 1 // Triangle: smooth bells, keys, and high leads
+                        } else if (minModTl > 10 || fb >= 5) {
+                            wave = 2 // Sawtooth: brass and synth strings
+                        } else {
+                            wave = 15 // 50% Square: punchy bass and leads
+                        }
+
+                        let norm = Math.pow(0.92, totalAtten)
+                        vol = Math.floor(norm * 1023 * st.volumeScale * 0.75)
                     }
                 }
                 appendInstruction(st, targetTracks, 16 + ych, wave, freq, ms, vol)
