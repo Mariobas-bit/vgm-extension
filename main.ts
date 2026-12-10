@@ -54,6 +54,11 @@ namespace vgm {
     interface VgmState {
         volumeScale: number
         isT6W28: boolean
+        hasPort1: boolean
+        hasSn: boolean
+        hasYm: boolean
+        hasGb: boolean
+        hasNes: boolean
         snClock: number
         ymClock: number
         gbClock: number
@@ -108,12 +113,29 @@ namespace vgm {
 
     const NUM_CHANNELS = 22
 
-    let activeLoopBuffers: Buffer[] = null
-    let loopDurationMs = 0
-    let nextQueueTimeMs = 0
-    let isLooping = false
-    let repeatLoop = true
-    let loopHookRegistered = false
+    interface PlaybackState {
+        activeLoopBuffers: Buffer[]
+        loopDurationMs: number
+        nextQueueTimeMs: number
+        isLooping: boolean
+        repeatLoop: boolean
+        loopHookRegistered: boolean
+    }
+
+    function getPlaybackState(): PlaybackState {
+        let d = game.currentScene().data
+        if (!d.__vgmState) {
+            d.__vgmState = {
+                activeLoopBuffers: [],
+                loopDurationMs: 0,
+                nextQueueTimeMs: 0,
+                isLooping: false,
+                repeatLoop: true,
+                loopHookRegistered: false
+            }
+        }
+        return d.__vgmState
+    }
 
     // --- Top-Level GZIP / DEFLATE Helpers ---
 
@@ -297,6 +319,8 @@ namespace vgm {
     }
     // --- Top-Level Chip Register Writers & Evaluators ---
     function writeSnByte(st: VgmState, port: number, val: number) {
+        st.hasSn = true
+        if (port == 1) st.hasPort1 = true
         let base = port * 4
         if (val & 0x80) {
             let ch = (val >> 5) & 0x03
@@ -324,6 +348,7 @@ namespace vgm {
         }
     }
     function writeNesReg(st: VgmState, reg: number, val: number) {
+        st.hasNes = true
         if (reg >= 0x18) return
         st.nesRegs.setUint8(reg, val)
         let status = st.nesRegs.getUint8(0x15)
@@ -347,6 +372,7 @@ namespace vgm {
         }
     }
     function writeGbReg(st: VgmState, reg: number, val: number) {
+        st.hasGb = true
         if (reg >= 0x30) return
         st.gbRegs.setUint8(reg, val)
         if (reg == 0x01) {
@@ -417,6 +443,7 @@ namespace vgm {
         }
     }
     function writeYmReg(st: VgmState, port: number, reg: number, val: number) {
+        st.hasYm = true
         let ymBuf = port == 0 ? st.ymRegs0 : st.ymRegs1
         ymBuf.setUint8(reg, val)
         if (port == 0) {
@@ -453,76 +480,80 @@ namespace vgm {
         }
     }
     function clockHardwareFrames(st: VgmState, samples: number) {
-        st.nesFrameSampleAcc += samples
-        while (st.nesFrameSampleAcc >= 184) {
-            st.nesFrameSampleAcc -= 184
-            for (let ch = 0; ch < 4; ch++) {
-                if (ch == 2) continue
-                let ctrl = st.nesRegs.getUint8(ch * 4)
-                let period = ctrl & 0x0F
-                let loopEnv = (ctrl & 0x20) != 0
-                if (st.nesEnvStart.getUint8(ch)) {
-                    st.nesEnvStart.setUint8(ch, 0)
-                    st.nesEnvVol.setUint8(ch, 15)
-                    st.nesEnvDiv.setUint8(ch, period)
-                } else if (st.nesEnvDiv.getUint8(ch) > 0) {
-                    st.nesEnvDiv.setUint8(ch, st.nesEnvDiv.getUint8(ch) - 1)
-                } else {
-                    st.nesEnvDiv.setUint8(ch, period)
-                    let curV = st.nesEnvVol.getUint8(ch)
-                    if (curV > 0) st.nesEnvVol.setUint8(ch, curV - 1)
-                    else if (loopEnv) st.nesEnvVol.setUint8(ch, 15)
-                }
-            }
-            let triCtrl = st.nesRegs.getUint8(0x08)
-            if (st.nesTriReload) {
-                st.nesTriLin = triCtrl & 0x7F
-            } else if (st.nesTriLin > 0) {
-                st.nesTriLin--
-            }
-            if (!(triCtrl & 0x80)) st.nesTriReload = false
-            if (st.nesFrameSampleAcc < 92) {
+        if (st.hasNes) {
+            st.nesFrameSampleAcc += samples
+            while (st.nesFrameSampleAcc >= 184) {
+                st.nesFrameSampleAcc -= 184
                 for (let ch = 0; ch < 4; ch++) {
-                    let haltBit = (ch == 2) ? 0x80 : 0x20
-                    let halt = (st.nesRegs.getUint8(ch * 4) & haltBit) != 0
-                    let curLen = st.nesLen.getUint8(ch)
-                    if (!halt && curLen > 0) st.nesLen.setUint8(ch, curLen - 1)
+                    if (ch == 2) continue
+                    let ctrl = st.nesRegs.getUint8(ch * 4)
+                    let period = ctrl & 0x0F
+                    let loopEnv = (ctrl & 0x20) != 0
+                    if (st.nesEnvStart.getUint8(ch)) {
+                        st.nesEnvStart.setUint8(ch, 0)
+                        st.nesEnvVol.setUint8(ch, 15)
+                        st.nesEnvDiv.setUint8(ch, period)
+                    } else if (st.nesEnvDiv.getUint8(ch) > 0) {
+                        st.nesEnvDiv.setUint8(ch, st.nesEnvDiv.getUint8(ch) - 1)
+                    } else {
+                        st.nesEnvDiv.setUint8(ch, period)
+                        let curV = st.nesEnvVol.getUint8(ch)
+                        if (curV > 0) st.nesEnvVol.setUint8(ch, curV - 1)
+                        else if (loopEnv) st.nesEnvVol.setUint8(ch, 15)
+                    }
                 }
-            }
-        }
-        st.gbFrameSampleAcc += samples
-        while (st.gbFrameSampleAcc >= 86) {
-            st.gbFrameSampleAcc -= 86
-            st.gbTick = (st.gbTick + 1) & 0x07
-            if ((st.gbTick & 0x01) == 0) {
-                for (let ch = 0; ch < 4; ch++) {
-                    let lenReg = ch == 0 ? 0x04 : (ch == 1 ? 0x09 : (ch == 2 ? 0x0E : 0x13))
-                    let curLen = st.gbLen.getNumber(NumberFormat.UInt16LE, ch * 2)
-                    if ((st.gbRegs.getUint8(lenReg) & 0x40) && curLen > 0) {
-                        curLen--
-                        st.gbLen.setNumber(NumberFormat.UInt16LE, ch * 2, curLen)
-                        if (curLen == 0) st.gbActive.setUint8(ch, 0)
+                let triCtrl = st.nesRegs.getUint8(0x08)
+                if (st.nesTriReload) {
+                    st.nesTriLin = triCtrl & 0x7F
+                } else if (st.nesTriLin > 0) {
+                    st.nesTriLin--
+                }
+                if (!(triCtrl & 0x80)) st.nesTriReload = false
+                if (st.nesFrameSampleAcc < 92) {
+                    for (let ch = 0; ch < 4; ch++) {
+                        let haltBit = (ch == 2) ? 0x80 : 0x20
+                        let halt = (st.nesRegs.getUint8(ch * 4) & haltBit) != 0
+                        let curLen = st.nesLen.getUint8(ch)
+                        if (!halt && curLen > 0) st.nesLen.setUint8(ch, curLen - 1)
                     }
                 }
             }
-            if (st.gbTick == 7) {
-                for (let ch = 0; ch < 4; ch++) {
-                    if (ch == 2 || !st.gbActive.getUint8(ch)) continue
-                    let envReg = ch == 0 ? 0x02 : (ch == 1 ? 0x07 : 0x11)
-                    let regVal = st.gbRegs.getUint8(envReg)
-                    let period = regVal & 0x07
-                    if (period > 0) {
-                        let tmr = st.gbEnvTimer.getUint8(ch)
-                        if (tmr > 0) {
-                            tmr--
-                            st.gbEnvTimer.setUint8(ch, tmr)
+        }
+        if (st.hasGb) {
+            st.gbFrameSampleAcc += samples
+            while (st.gbFrameSampleAcc >= 86) {
+                st.gbFrameSampleAcc -= 86
+                st.gbTick = (st.gbTick + 1) & 0x07
+                if ((st.gbTick & 0x01) == 0) {
+                    for (let ch = 0; ch < 4; ch++) {
+                        let lenReg = ch == 0 ? 0x04 : (ch == 1 ? 0x09 : (ch == 2 ? 0x0E : 0x13))
+                        let curLen = st.gbLen.getNumber(NumberFormat.UInt16LE, ch * 2)
+                        if ((st.gbRegs.getUint8(lenReg) & 0x40) && curLen > 0) {
+                            curLen--
+                            st.gbLen.setNumber(NumberFormat.UInt16LE, ch * 2, curLen)
+                            if (curLen == 0) st.gbActive.setUint8(ch, 0)
                         }
-                        if (tmr == 0) {
-                            st.gbEnvTimer.setUint8(ch, period)
-                            let add = (regVal & 0x08) != 0
-                            let v = st.gbEnvVol.getUint8(ch)
-                            if (add && v < 15) st.gbEnvVol.setUint8(ch, v + 1)
-                            else if (!add && v > 0) st.gbEnvVol.setUint8(ch, v - 1)
+                    }
+                }
+                if (st.gbTick == 7) {
+                    for (let ch = 0; ch < 4; ch++) {
+                        if (ch == 2 || !st.gbActive.getUint8(ch)) continue
+                        let envReg = ch == 0 ? 0x02 : (ch == 1 ? 0x07 : 0x11)
+                        let regVal = st.gbRegs.getUint8(envReg)
+                        let period = regVal & 0x07
+                        if (period > 0) {
+                            let tmr = st.gbEnvTimer.getUint8(ch)
+                            if (tmr > 0) {
+                                tmr--
+                                st.gbEnvTimer.setUint8(ch, tmr)
+                            }
+                            if (tmr == 0) {
+                                st.gbEnvTimer.setUint8(ch, period)
+                                let add = (regVal & 0x08) != 0
+                                let v = st.gbEnvVol.getUint8(ch)
+                                if (add && v < 15) st.gbEnvVol.setUint8(ch, v + 1)
+                                else if (!add && v > 0) st.gbEnvVol.setUint8(ch, v - 1)
+                            }
                         }
                     }
                 }
@@ -612,7 +643,7 @@ namespace vgm {
         }
         let list = targetTracks[ch]
         let last = list.length > 0 ? list[list.length - 1] : null
-        if (st.isT6W28 && ch == 6 && last && last.vol > 0 && vol > 0 && (last.freq - freq) > 45 && last.ms < 60) {
+        if ((st.isT6W28 || st.hasPort1) && ch == 6 && last && last.vol > 0 && vol > 0 && (last.freq - freq) > 45 && last.ms < 60) {
             last.vol = 0
             vol = 0
         }
@@ -633,184 +664,191 @@ namespace vgm {
         else st.introMs += ms
         let targetTracks = st.inLoopSection ? st.loopTracks : st.introTracks
         // 1. SN76489 / T6W28 (Channels 0..7)
-        for (let ch = 0; ch < 8; ch++) {
-            if (st.isT6W28 && ch == 3) continue
-            if (!st.isT6W28 && ch >= 4) continue
-            let rawVol = ATTEN_BUF.getNumber(NumberFormat.UInt16LE, (st.snVol.getUint8(ch) & 0x0F) * 2)
-            let vol = Math.floor(rawVol * st.volumeScale)
-            let isNoise = (ch == 3 || ch == 7)
-            let wave = 15
-            let freq = 0
-            if (vol > 0) {
-                if (!isNoise) {
-                    let period = st.snTone.getNumber(NumberFormat.UInt16LE, ch * 2)
-                    let noiseCh = (ch < 4) ? 3 : 7
-                    let driverCh = (ch < 4) ? 2 : 6
-                    let isNoiseDriver = (ch == driverCh && (st.snTone.getNumber(NumberFormat.UInt16LE, noiseCh * 2) & 0x03) == 3)
-                    if (isNoiseDriver || period <= 1) {
-                        vol = 0
+        if (st.hasSn) {
+            for (let ch = 0; ch < 8; ch++) {
+                if ((st.isT6W28 || st.hasPort1) && ch == 3) continue
+                let rawVol = ATTEN_BUF.getNumber(NumberFormat.UInt16LE, (st.snVol.getUint8(ch) & 0x0F) * 2)
+                let vol = Math.floor(rawVol * st.volumeScale)
+                let isNoise = (ch == 3 || ch == 7)
+                let wave = 15
+                let freq = 0
+                if (vol > 0) {
+                    if (!isNoise) {
+                        let period = st.snTone.getNumber(NumberFormat.UInt16LE, ch * 2)
+                        let noiseCh = (ch < 4) ? 3 : 7
+                        let driverCh = (ch < 4) ? 2 : 6
+                        let isNoiseDriver = (ch == driverCh && (st.snTone.getNumber(NumberFormat.UInt16LE, noiseCh * 2) & 0x03) == 3)
+                        if (isNoiseDriver || period <= 1) {
+                            vol = 0
+                        } else {
+                            freq = Math.floor(st.snClock / (32 * period))
+                        }
                     } else {
-                        freq = Math.floor(st.snClock / (32 * period))
-                    }
-                } else {
-                    let noiseCtrl = st.snTone.getNumber(NumberFormat.UInt16LE, ch * 2)
-                    let isWhite = (noiseCtrl & 0x04) != 0
-                    let shiftRate = noiseCtrl & 0x03
-                    let driverPeriod = st.snTone.getNumber(NumberFormat.UInt16LE, (ch - 1) * 2)
-                    if (shiftRate == 0) freq = Math.floor(st.snClock / (32 * 16))
-                    else if (shiftRate == 1) freq = Math.floor(st.snClock / (32 * 32))
-                    else if (shiftRate == 2) freq = Math.floor(st.snClock / (32 * 64))
-                    else freq = driverPeriod > 1 ? Math.floor(st.snClock / (32 * driverPeriod)) : 0
-                    if (isWhite) {
-                        wave = 5
-                        vol = Math.floor(vol * 0.65)
-                    } else {
-                        wave = 4
-                        freq = Math.floor(freq / 16)
-                        vol = Math.floor(vol * 0.85)
+                        let noiseCtrl = st.snTone.getNumber(NumberFormat.UInt16LE, ch * 2)
+                        let isWhite = (noiseCtrl & 0x04) != 0
+                        let shiftRate = noiseCtrl & 0x03
+                        let driverPeriod = st.snTone.getNumber(NumberFormat.UInt16LE, (ch - 1) * 2)
+                        if (shiftRate == 0) freq = Math.floor(st.snClock / (32 * 16))
+                        else if (shiftRate == 1) freq = Math.floor(st.snClock / (32 * 32))
+                        else if (shiftRate == 2) freq = Math.floor(st.snClock / (32 * 64))
+                        else freq = driverPeriod > 1 ? Math.floor(st.snClock / (32 * driverPeriod)) : 0
+                        if (isWhite) {
+                            wave = 5
+                            vol = Math.floor(vol * 0.65)
+                        } else {
+                            wave = 4
+                            freq = Math.floor(freq / 16)
+                            vol = Math.floor(vol * 0.85)
+                        }
                     }
                 }
+                appendInstruction(st, targetTracks, ch, wave, freq, ms, vol)
             }
-            appendInstruction(st, targetTracks, ch, wave, freq, ms, vol)
         }
         // 2. NES 2A03 (Channels 8..11)
-        for (let nch = 0; nch < 4; nch++) {
-            let wave = 15
-            let freq = 0
-            let vol = 0
-            if (st.nesLen.getUint8(nch) > 0) {
-                if (nch == 0 || nch == 1) {
-                    let base = nch * 4
-                    let ctrl = st.nesRegs.getUint8(base)
-                    let rawV = (ctrl & 0x10) ? (ctrl & 0x0F) : st.nesEnvVol.getUint8(nch)
-                    let timer = ((st.nesRegs.getUint8(base + 3) & 0x07) << 8) | st.nesRegs.getUint8(base + 2)
-                    if (rawV > 0 && timer >= 8) {
-                        wave = DUTY_BUF.getUint8((ctrl >> 6) & 0x03)
-                        freq = Math.floor(st.nesClock / (16 * (timer + 1)))
-                        vol = Math.floor((rawV / 15) * 1023 * st.volumeScale)
-                    }
-                } else if (nch == 2) {
-                    let timer = ((st.nesRegs.getUint8(0x0B) & 0x07) << 8) | st.nesRegs.getUint8(0x0A)
-                    if (st.nesTriLin > 0 && timer >= 2) {
-                        wave = 1
-                        freq = Math.floor(st.nesClock / (32 * (timer + 1)))
-                        vol = Math.floor(0.8 * 1023 * st.volumeScale)
-                    }
-                } else if (nch == 3) {
-                    let ctrl = st.nesRegs.getUint8(0x0C)
-                    let rawV = (ctrl & 0x10) ? (ctrl & 0x0F) : st.nesEnvVol.getUint8(3)
-                    if (rawV > 0) {
-                        let modeReg = st.nesRegs.getUint8(0x0E)
-                        let isMetallic = (modeReg & 0x80) != 0
-                        let period = NES_NOISE_BUF.getNumber(NumberFormat.UInt16LE, (modeReg & 0x0F) * 2)
-                        wave = isMetallic ? 4 : 5
-                        freq = Math.floor(st.nesClock / period)
-                        vol = Math.floor((rawV / 15) * 1023 * st.volumeScale * 0.65)
-                    }
-                }
-            }
-            appendInstruction(st, targetTracks, 8 + nch, wave, freq, ms, vol)
-        }
-        // 3. Game Boy DMG (Channels 12..15)
-        for (let gch = 0; gch < 4; gch++) {
-            let wave = 15
-            let freq = 0
-            let vol = 0
-            if (st.gbActive.getUint8(gch)) {
-                if (gch == 0 || gch == 1) {
-                    let dutyReg = (gch == 0) ? st.gbRegs.getUint8(0x01) : st.gbRegs.getUint8(0x06)
-                    let loReg = (gch == 0) ? st.gbRegs.getUint8(0x03) : st.gbRegs.getUint8(0x08)
-                    let hiReg = (gch == 0) ? st.gbRegs.getUint8(0x04) : st.gbRegs.getUint8(0x09)
-                    let fVal = ((hiReg & 0x07) << 8) | loReg
-                    let rawV = st.gbEnvVol.getUint8(gch)
-                    if (rawV > 0 && fVal < 2046) {
-                        wave = DUTY_BUF.getUint8((dutyReg >> 6) & 0x03)
-                        freq = Math.floor(st.gbClock / (32 * (2048 - fVal)))
-                        vol = Math.floor((rawV / 15) * 1023 * st.volumeScale)
-                    }
-                } else if (gch == 2) {
-                    let levelCode = (st.gbRegs.getUint8(0x0C) >> 5) & 0x03
-                    let fVal = ((st.gbRegs.getUint8(0x0E) & 0x07) << 8) | st.gbRegs.getUint8(0x0D)
-                    if (levelCode > 0 && fVal < 2046) {
-                        let mult = (levelCode == 1) ? 1.0 : (levelCode == 2 ? 0.5 : 0.25)
-                        wave = st.gbWaveShape
-                        freq = Math.floor(st.gbClock / (64 * (2048 - fVal)))
-                        vol = Math.floor(mult * 0.85 * 1023 * st.volumeScale)
-                    }
-                } else if (gch == 3) {
-                    let rawV = st.gbEnvVol.getUint8(3)
-                    if (rawV > 0) {
-                        let poly = st.gbRegs.getUint8(0x12)
-                        let shift = (poly >> 4) & 0x0F
-                        let is7Bit = (poly & 0x08) != 0
-                        let divCode = poly & 0x07
-                        let div = (divCode == 0) ? 8 : (divCode * 16)
-                        if (shift < 14) {
-                            wave = is7Bit ? 4 : 5
-                            freq = Math.floor(st.gbClock / (div << shift))
+        if (st.hasNes) {
+            for (let nch = 0; nch < 4; nch++) {
+                let wave = 15
+                let freq = 0
+                let vol = 0
+                if (st.nesLen.getUint8(nch) > 0) {
+                    if (nch == 0 || nch == 1) {
+                        let base = nch * 4
+                        let ctrl = st.nesRegs.getUint8(base)
+                        let rawV = (ctrl & 0x10) ? (ctrl & 0x0F) : st.nesEnvVol.getUint8(nch)
+                        let timer = ((st.nesRegs.getUint8(base + 3) & 0x07) << 8) | st.nesRegs.getUint8(base + 2)
+                        if (rawV > 0 && timer >= 8) {
+                            wave = DUTY_BUF.getUint8((ctrl >> 6) & 0x03)
+                            freq = Math.floor(st.nesClock / (16 * (timer + 1)))
+                            vol = Math.floor((rawV / 15) * 1023 * st.volumeScale)
+                        }
+                    } else if (nch == 2) {
+                        let timer = ((st.nesRegs.getUint8(0x0B) & 0x07) << 8) | st.nesRegs.getUint8(0x0A)
+                        if (st.nesTriLin > 0 && timer >= 2) {
+                            wave = 1
+                            freq = Math.floor(st.nesClock / (32 * (timer + 1)))
+                            vol = Math.floor(0.8 * 1023 * st.volumeScale)
+                        }
+                    } else if (nch == 3) {
+                        let ctrl = st.nesRegs.getUint8(0x0C)
+                        let rawV = (ctrl & 0x10) ? (ctrl & 0x0F) : st.nesEnvVol.getUint8(3)
+                        if (rawV > 0) {
+                            let modeReg = st.nesRegs.getUint8(0x0E)
+                            let isMetallic = (modeReg & 0x80) != 0
+                            let period = NES_NOISE_BUF.getNumber(NumberFormat.UInt16LE, (modeReg & 0x0F) * 2)
+                            wave = isMetallic ? 4 : 5
+                            freq = Math.floor(st.nesClock / period)
                             vol = Math.floor((rawV / 15) * 1023 * st.volumeScale * 0.65)
                         }
                     }
                 }
+                appendInstruction(st, targetTracks, 8 + nch, wave, freq, ms, vol)
             }
-            appendInstruction(st, targetTracks, 12 + gch, wave, freq, ms, vol)
+        }
+        // 3. Game Boy DMG (Channels 12..15)
+        if (st.hasGb) {
+            for (let gch = 0; gch < 4; gch++) {
+                let wave = 15
+                let freq = 0
+                let vol = 0
+                if (st.gbActive.getUint8(gch)) {
+                    if (gch == 0 || gch == 1) {
+                        let dutyReg = (gch == 0) ? st.gbRegs.getUint8(0x01) : st.gbRegs.getUint8(0x06)
+                        let loReg = (gch == 0) ? st.gbRegs.getUint8(0x03) : st.gbRegs.getUint8(0x08)
+                        let hiReg = (gch == 0) ? st.gbRegs.getUint8(0x04) : st.gbRegs.getUint8(0x09)
+                        let fVal = ((hiReg & 0x07) << 8) | loReg
+                        let rawV = st.gbEnvVol.getUint8(gch)
+                        if (rawV > 0 && fVal < 2046) {
+                            wave = DUTY_BUF.getUint8((dutyReg >> 6) & 0x03)
+                            freq = Math.floor(st.gbClock / (32 * (2048 - fVal)))
+                            vol = Math.floor((rawV / 15) * 1023 * st.volumeScale)
+                        }
+                    } else if (gch == 2) {
+                        let levelCode = (st.gbRegs.getUint8(0x0C) >> 5) & 0x03
+                        let fVal = ((st.gbRegs.getUint8(0x0E) & 0x07) << 8) | st.gbRegs.getUint8(0x0D)
+                        if (levelCode > 0 && fVal < 2046) {
+                            let mult = (levelCode == 1) ? 1.0 : (levelCode == 2 ? 0.5 : 0.25)
+                            wave = st.gbWaveShape
+                            freq = Math.floor(st.gbClock / (64 * (2048 - fVal)))
+                            vol = Math.floor(mult * 0.85 * 1023 * st.volumeScale)
+                        }
+                    } else if (gch == 3) {
+                        let rawV = st.gbEnvVol.getUint8(3)
+                        if (rawV > 0) {
+                            let poly = st.gbRegs.getUint8(0x12)
+                            let shift = (poly >> 4) & 0x0F
+                            let is7Bit = (poly & 0x08) != 0
+                            let divCode = poly & 0x07
+                            let div = (divCode == 0) ? 8 : (divCode * 16)
+                            if (shift < 14) {
+                                wave = is7Bit ? 4 : 5
+                                freq = Math.floor(st.gbClock / (div << shift))
+                                vol = Math.floor((rawV / 15) * 1023 * st.volumeScale * 0.65)
+                            }
+                        }
+                    }
+                }
+                appendInstruction(st, targetTracks, 12 + gch, wave, freq, ms, vol)
+            }
         }
         // 4. Experimental Sega Genesis YM2612 (Channels 16..21)
-        stepYmEnvelopes(st, ms)
-        for (let ych = 0; ych < 6; ych++) {
-            let wave = 15
-            let freq = 0
-            let vol = 0
-            if (ych == 5 && st.ymDacEnabled) {
-                if (st.ymDacTriggerMs > 0) {
-                    wave = 5
-                    freq = 1800
-                    vol = Math.floor(0.55 * 1023 * st.volumeScale)
+        if (st.hasYm) {
+            stepYmEnvelopes(st, ms)
+            for (let ych = 0; ych < 6; ych++) {
+                let wave = 15
+                let freq = 0
+                let vol = 0
+                if (ych == 5 && st.ymDacEnabled) {
+                    if (st.ymDacTriggerMs > 0) {
+                        wave = 5
+                        freq = 1800
+                        vol = Math.floor(0.55 * 1023 * st.volumeScale)
+                    }
+                    appendInstruction(st, targetTracks, 16 + ych, wave, freq, ms, vol)
+                    continue
+                }
+                let fnum = st.ymFnum.getNumber(NumberFormat.UInt16LE, ych * 2)
+                if (st.ymEnvPhase.getUint8(ych) > 0 && fnum > 0) {
+                    let pBuf = ych >= 3 ? st.ymRegs1 : st.ymRegs0
+                    let c = ych % 3
+                    let fbAlg = pBuf.getUint8(0xB0 + c)
+                    let fb = (fbAlg >> 3) & 0x07
+                    let alg = fbAlg & 0x07
+                    let carriers = YM_CARRIER_BUF.getUint8(alg)
+                    let minCarrierTl = 127
+                    let minModTl = 127
+                    let carrierMul = 1
+                    for (let op = 0; op < 4; op++) {
+                        let opOff = YM_OP_BUF.getUint8(op) + c
+                        let tl = pBuf.getUint8(0x40 + opOff) & 0x7F
+                        if (carriers & (1 << op)) {
+                            if (tl <= minCarrierTl) {
+                                minCarrierTl = tl
+                                let m = pBuf.getUint8(0x30 + opOff) & 0x0F
+                                carrierMul = (m == 0) ? 0.5 : m
+                            }
+                        } else {
+                            if (tl < minModTl) minModTl = tl
+                        }
+                    }
+                    let totalAtten = minCarrierTl + st.ymEnvLevel.getUint8(ych)
+                    if (totalAtten < 96) {
+                        if (alg == 7 || minModTl > 36) {
+                            wave = 1
+                        } else if (minModTl > 18 || fb >= 4) {
+                            wave = 2
+                        } else {
+                            wave = 11
+                        }
+                        let shift = 21 - st.ymBlock.getUint8(ych)
+                        let baseFreq = (st.ymClock * fnum) / (144 * (1 << shift))
+                        freq = Math.floor(baseFreq * carrierMul)
+                        let norm = Math.pow(0.917, totalAtten)
+                        vol = Math.floor(norm * 1023 * st.volumeScale * 0.85)
+                    }
                 }
                 appendInstruction(st, targetTracks, 16 + ych, wave, freq, ms, vol)
-                continue
             }
-            let fnum = st.ymFnum.getNumber(NumberFormat.UInt16LE, ych * 2)
-            if (st.ymEnvPhase.getUint8(ych) > 0 && fnum > 0) {
-                let pBuf = ych >= 3 ? st.ymRegs1 : st.ymRegs0
-                let c = ych % 3
-                let fbAlg = pBuf.getUint8(0xB0 + c)
-                let fb = (fbAlg >> 3) & 0x07
-                let alg = fbAlg & 0x07
-                let carriers = YM_CARRIER_BUF.getUint8(alg)
-                let minCarrierTl = 127
-                let minModTl = 127
-                let carrierMul = 1
-                for (let op = 0; op < 4; op++) {
-                    let opOff = YM_OP_BUF.getUint8(op) + c
-                    let tl = pBuf.getUint8(0x40 + opOff) & 0x7F
-                    if (carriers & (1 << op)) {
-                        if (tl <= minCarrierTl) {
-                            minCarrierTl = tl
-                            let m = pBuf.getUint8(0x30 + opOff) & 0x0F
-                            carrierMul = (m == 0) ? 0.5 : m
-                        }
-                    } else {
-                        if (tl < minModTl) minModTl = tl
-                    }
-                }
-                let totalAtten = minCarrierTl + st.ymEnvLevel.getUint8(ych)
-                if (totalAtten < 96) {
-                    if (alg == 7 || minModTl > 36) {
-                        wave = 1
-                    } else if (minModTl > 18 || fb >= 4) {
-                        wave = 2
-                    } else {
-                        wave = 11
-                    }
-                    let shift = 21 - st.ymBlock.getUint8(ych)
-                    let baseFreq = (st.ymClock * fnum) / (144 * (1 << shift))
-                    freq = Math.floor(baseFreq * carrierMul)
-                    let norm = Math.pow(0.917, totalAtten)
-                    vol = Math.floor(norm * 1023 * st.volumeScale * 0.85)
-                }
-            }
-            appendInstruction(st, targetTracks, 16 + ych, wave, freq, ms, vol)
         }
     }
     // --- Instruction Compiler & Queue Helpers ---
@@ -837,7 +875,6 @@ namespace vgm {
         return result
     }
     function queueBuffers(bufs: Buffer[], timeDelta: number = 0) {
-        if (!bufs) return
         for (let i = 0; i < bufs.length; i++) {
             music.queuePlayInstructions(timeDelta, bufs[i])
         }
@@ -849,11 +886,11 @@ namespace vgm {
     //% block="stop VGM playback"
     //% weight=90
     export function stopVGM() {
-        isLooping = false
-        console.log("isLooping got set false in stopVGM")
-        repeatLoop = false
-        activeLoopBuffers = null
-        loopDurationMs = 0
+        let pb = getPlaybackState()
+        pb.isLooping = false
+        pb.repeatLoop = false
+        pb.activeLoopBuffers = []
+        pb.loopDurationMs = 0
         music.stopAllSounds()
     }
     /**
@@ -869,6 +906,8 @@ namespace vgm {
     //% expandableArgumentMode="toggle"
     //% weight=100
     export function playVGM(data: Buffer, volumeScale: number = 0.35, loop: boolean = true) {
+        if (volumeScale === undefined) volumeScale = 0.35
+        if (loop === undefined) loop = true
         ensureTables()
         stopVGM()
         if (!data || data.length < 18) return
@@ -883,14 +922,18 @@ namespace vgm {
         let rawSnClock = data.getNumber(NumberFormat.UInt32LE, 0x0C)
         let isT6W28 = (rawSnClock & 0x80000000) != 0
         let snClock = rawSnClock & 0x3FFFFFFF
+        let hasSn = (snClock != 0)
         if (snClock == 0) snClock = isT6W28 ? 3072000 : 3579545
         let ymClock = data.getNumber(NumberFormat.UInt32LE, 0x2C) & 0x3FFFFFFF
+        let hasYm = (ymClock != 0)
         if (ymClock == 0) ymClock = 7670454
         let gbClock = (vgmVersion >= 0x161 && dataOffset >= 0x84)
             ? (data.getNumber(NumberFormat.UInt32LE, 0x80) & 0x3FFFFFFF) : 0
+        let hasGb = (gbClock != 0)
         if (gbClock == 0) gbClock = 4194304
         let nesClock = (vgmVersion >= 0x161 && dataOffset >= 0x88)
             ? (data.getNumber(NumberFormat.UInt32LE, 0x84) & 0x3FFFFFFF) : 0
+        let hasNes = (nesClock != 0)
         if (nesClock == 0) nesClock = 1789773
         let relLoopOffset = data.getNumber(NumberFormat.UInt32LE, 0x1C)
         let loopByteOffset = relLoopOffset > 0 ? (0x1C + relLoopOffset) : dataOffset
@@ -907,6 +950,11 @@ namespace vgm {
         let st: VgmState = {
             volumeScale: volumeScale,
             isT6W28: isT6W28,
+            hasPort1: false,
+            hasSn: hasSn,
+            hasYm: hasYm,
+            hasGb: hasGb,
+            hasNes: hasNes,
             snClock: snClock,
             ymClock: ymClock,
             gbClock: gbClock,
@@ -1020,6 +1068,10 @@ namespace vgm {
                 pos += 4
             }
         }
+        if (st.isT6W28 || st.hasPort1) {
+            st.introTracks[3] = []
+            st.loopTracks[3] = []
+        }
         let activeChannels = pins.createBuffer(NUM_CHANNELS)
         for (let ch = 0; ch < NUM_CHANNELS; ch++) {
             for (let i = 0; i < st.introTracks[ch].length; i++) {
@@ -1031,57 +1083,45 @@ namespace vgm {
                 }
             }
         }
+        let pb = getPlaybackState()
         let introBuffers = compileTracks(st.introTracks, activeChannels)
-        activeLoopBuffers = compileTracks(st.loopTracks, activeChannels)
-        loopDurationMs = st.loopMs
+        pb.activeLoopBuffers = compileTracks(st.loopTracks, activeChannels)
+        pb.loopDurationMs = st.loopMs
         let introMs = st.introMs
+
         st = null
         introTracks = null
         loopTracks = null
         data = null
-        repeatLoop = loop
-        console.log(isLooping)
+
+        pb.repeatLoop = (loop !== false)
 
         if (introBuffers.length > 0 && introMs > 0) {
-            console.log("got inside the first if")
             queueBuffers(introBuffers, 0)
-            if (activeLoopBuffers.length > 0 && loopDurationMs > 0) {
-                console.log("got inside the second if")
-                queueBuffers(activeLoopBuffers, introMs)
-                if (repeatLoop) {
-                    console.log("got inside repeatLoop if")
-                    isLooping = true
-                    console.log(isLooping)
-                    nextQueueTimeMs = control.millis() + introMs + Math.max(0, loopDurationMs - 80)
-                } else {
-                    activeLoopBuffers = null
-                }
+            if (pb.activeLoopBuffers.length > 0 && pb.loopDurationMs > 0) {
+                pb.isLooping = true
+                pb.nextQueueTimeMs = control.millis() + introMs + 10
             }
-        } else if (activeLoopBuffers.length > 0 && loopDurationMs > 0) {
-            console.log("got inside the first else if")
-            queueBuffers(activeLoopBuffers, 0)
-            if (repeatLoop) {
-                console.log("got inside the second repeatLoop if")
-                isLooping = true
-                console.log(isLooping)
-                nextQueueTimeMs = control.millis() + Math.max(0, loopDurationMs - 80)
-            } else {
-                activeLoopBuffers = null
+        } else if (pb.activeLoopBuffers.length > 0 && pb.loopDurationMs > 0) {
+            queueBuffers(pb.activeLoopBuffers, 0)
+            if (pb.repeatLoop) {
+                pb.isLooping = true
+                pb.nextQueueTimeMs = control.millis() + pb.loopDurationMs + 10
             }
         }
-        if (!loopHookRegistered) {
-            loopHookRegistered = true
+
+        if (!pb.loopHookRegistered) {
+            pb.loopHookRegistered = true
             game.onUpdate(function () {
-                if (!isLooping || loopDurationMs <= 0) return
+                let s = getPlaybackState()
+                if (!s.isLooping || s.loopDurationMs <= 0) return
                 let now = control.millis()
-                if (now >= nextQueueTimeMs) {
-                    queueBuffers(activeLoopBuffers, 0)
-                    if (repeatLoop) {
-                        nextQueueTimeMs += loopDurationMs
+                if (now >= s.nextQueueTimeMs) {
+                    queueBuffers(s.activeLoopBuffers, 0)
+                    if (s.repeatLoop) {
+                        s.nextQueueTimeMs += s.loopDurationMs
                     } else {
-                        isLooping = false
-                        console.log("isLooping got set false in game.onUpdate")
-                        activeLoopBuffers = null
+                        s.isLooping = false
                     }
                 }
             })
